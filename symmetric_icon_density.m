@@ -26,13 +26,13 @@ function result = symmetric_icon_density(parameters, userOptions)
 
     z = complex(options.initialPoint);
     for k = 1:options.burnIn
-        z = iconStep(z, parameters);
+        z = symmetric_icon_step(z, parameters);
         assertBounded(z, options.escapeRadius, k, true);
     end
 
     points = complex(zeros(options.numPoints, 1));
     for k = 1:options.numPoints
-        z = iconStep(z, parameters);
+        z = symmetric_icon_step(z, parameters);
         assertBounded(z, options.escapeRadius, k, false);
         points(k) = z;
     end
@@ -66,14 +66,6 @@ function result = symmetric_icon_density(parameters, userOptions)
     result.symmetry = symmetry;
     result.occupiedPixels = nnz(density);
     result.maxPixelHits = max(density, [], 'all');
-end
-
-function next = iconStep(z, p)
-    coefficient = p.lambda ...
-        + p.alpha * abs(z)^2 ...
-        + p.beta * real(z^p.n) ...
-        + 1i * p.omega;
-    next = coefficient * z + p.gamma * conj(z)^(p.n - 1);
 end
 
 function parameters = validateParameters(parameters)

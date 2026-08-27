@@ -84,6 +84,9 @@ function defaults = commonDefaults(numPoints, burnIn, resolution)
     defaults.savePath = '';
     defaults.exportDPI = 240;
     defaults.initialPoint = [];
+    defaults.omegaConvention = 'equivariant';
+    defaults.groupProbabilities = [];
+    defaults.colorMode = 'density';
 end
 
 function options = mergeOptions(defaults, supplied)
@@ -103,6 +106,24 @@ function options = mergeOptions(defaults, supplied)
     validateattributes(options.resolution, {'numeric'}, {'scalar','integer','>=',64});
     validateattributes(options.tiles, {'numeric'}, {'scalar','integer','positive'});
     validateattributes(options.seed, {'numeric'}, {'scalar','integer','nonnegative'});
+    options.omegaConvention = lower(char(string(options.omegaConvention)));
+    if ~ismember(options.omegaConvention, {'equivariant','strict','book','printed'})
+        error('appendixA_plot:InvalidOmegaConvention', ...
+            'omegaConvention must be ''equivariant'' or ''book''.');
+    end
+    options.colorMode = lower(char(string(options.colorMode)));
+    if ~ismember(options.colorMode, {'density','book-bands','probability-classes'})
+        error('appendixA_plot:InvalidColorMode', ...
+            'colorMode must be density, book-bands, or probability-classes.');
+    end
+    if ~isempty(options.groupProbabilities)
+        validateattributes(options.groupProbabilities, {'numeric'}, ...
+            {'real','vector','nonnegative','finite'});
+        if sum(options.groupProbabilities) <= 0
+            error('appendixA_plot:InvalidProbabilities', ...
+                'groupProbabilities must contain a positive value.');
+        end
+    end
 end
 
 function result = drawIcon(preset, options)
@@ -131,13 +152,14 @@ function result = drawIcon(preset, options)
     titleText = sprintf('Figure %s - %s', preset.id, preset.name);
     [fig, ax] = newFigure(options, titleText);
     centers = (edges(1:end-1) + edges(2:end)) / 2;
-    imageData = toneMap(density);
+    imageData = mapDensity(density, options);
     imagesc(ax, centers, centers, imageData);
     set(ax, 'YDir', 'normal');
     finishAxes(fig, ax, options, true);
 
     result = struct('figure', fig, 'axes', ax, 'density', density, ...
-        'parameters', preset, 'initialPoint', usedInitialPoint);
+        'imageData', imageData, 'parameters', preset, ...
+        'initialPoint', usedInitialPoint);
 end
 
 function [points, usedInitialPoint] = iconOrbit(preset, requestedInitialPoint, options)
@@ -160,7 +182,7 @@ function [points, usedInitialPoint] = iconOrbit(preset, requestedInitialPoint, o
 
     points = complex(zeros(options.numPoints, 1));
     for k = 1:options.numPoints
-        z = iconStep(z, preset);
+        z = symmetric_icon_step(z, preset);
         if ~isfinite(real(z)) || ~isfinite(imag(z)) || abs(z) > 1e6
             error('appendixA_plot:EscapingOrbit', ...
                 'The orbit escaped after %d recorded points. Try another initialPoint.', k);
@@ -173,7 +195,7 @@ function [ok, z] = settleIcon(z, preset, burnIn)
     ok = true;
     checkLength = max(burnIn, 1000);
     for k = 1:checkLength
-        z = iconStep(z, preset);
+        z = symmetric_icon_step(z, preset);
         if ~isfinite(real(z)) || ~isfinite(imag(z)) || abs(z) > 1e6
             ok = false;
             return
@@ -194,24 +216,6 @@ function candidates = defaultIconCandidates()
     end
 end
 
-function next = iconStep(z, p)
-    radial = abs(z);
-    coefficient = p.lambda + p.alpha * radial^2 + p.beta * real(z^p.n);
-
-    if strcmp(p.formula, 'standard')
-        coefficient = coefficient + 1i * p.omega;
-    else
-        if radial == 0
-            nonPolynomial = 0;
-        else
-            nonPolynomial = p.delta * radial * real((z / radial)^(p.n * p.p));
-        end
-        coefficient = coefficient + nonPolynomial;
-    end
-
-    next = coefficient * z + p.gamma * conj(z)^(p.n - 1);
-end
-
 function result = drawSquareQuilt(preset, options)
     if isempty(options.initialPoint)
         point = [0.173; 0.419];
@@ -220,23 +224,21 @@ function result = drawSquareQuilt(preset, options)
         validateattributes(point, {'numeric'}, {'numel',2,'finite'});
     end
     point = mod(point, 1);
+    initialPoint = point;
 
     for k = 1:options.burnIn
-        point = squareQuiltStep(point, preset);
+        point = symmetry_quilt_square_step(point, preset, options.omegaConvention);
     end
 
-    u = zeros(options.numPoints, 1);
-    v = zeros(options.numPoints, 1);
+    density = zeros(options.resolution, options.resolution);
     for k = 1:options.numPoints
-        point = squareQuiltStep(point, preset);
-        u(k) = point(1);
-        v(k) = point(2);
+        point = symmetry_quilt_square_step(point, preset, options.omegaConvention);
+        column = min(options.resolution, floor(point(1)*options.resolution) + 1);
+        row = min(options.resolution, floor(point(2)*options.resolution) + 1);
+        density(row, column) = density(row, column) + 1;
     end
-
-    edges = linspace(0, 1, options.resolution + 1);
-    density = histcounts2(v, u, edges, edges);
     tiledDensity = repmat(density, options.tiles, options.tiles);
-    imageData = toneMap(tiledDensity);
+    imageData = mapDensity(tiledDensity, options);
 
     titleText = sprintf('Figure %s - %s', preset.id, preset.name);
     [fig, ax] = newFigure(options, titleText);
@@ -245,57 +247,36 @@ function result = drawSquareQuilt(preset, options)
     finishAxes(fig, ax, options, true);
 
     result = struct('figure', fig, 'axes', ax, 'density', density, ...
-        'parameters', preset, 'initialPoint', point);
-end
-
-function next = squareQuiltStep(point, p)
-    x = point(1);
-    y = point(2);
-    sx = sin(2*pi*x);
-    sy = sin(2*pi*y);
-
-    q = p.m * point + p.shift;
-    q = q + p.lambda * [sx; sy];
-    % A 90-degree rotation of the first Fourier mode preserves Z4 while
-    % breaking reflections. Appendix C's printed same-sign vector is not
-    % Z4-equivariant under the standard quarter-turn action.
-    q = q + p.omega * [-sy; sx];
-    q = q + p.alpha * [sx*cos(2*pi*y); sy*cos(2*pi*x)];
-    q = q + p.beta * [sin(4*pi*x); sin(4*pi*y)];
-    q = q + p.gamma * [sin(6*pi*x)*cos(4*pi*y); ...
-                       sin(6*pi*y)*cos(4*pi*x)];
-    next = mod(q, 1);
+        'imageData', imageData, 'parameters', preset, ...
+        'initialPoint', initialPoint, 'finalPoint', point);
 end
 
 function result = drawHexQuilt(preset, options)
-    lattice = [1, 0.5; 0, sqrt(3)/2];
+    geometry = symmetry_quilt_hex_geometry();
+    lattice = geometry.lattice;
     if isempty(options.initialPoint)
         uv = [0.173; 0.419];
         point = lattice * uv;
     else
         point = options.initialPoint(:);
         validateattributes(point, {'numeric'}, {'numel',2,'finite'});
-        point = wrapHexPoint(point, lattice);
+        point = lattice * mod(geometry.latticeInverse * point, 1);
     end
+    initialPoint = point;
 
-    waves = makeHexWaves();
     for k = 1:options.burnIn
-        point = hexQuiltStep(point, preset, waves, lattice);
+        point = symmetry_quilt_hex_step(point, preset, geometry);
     end
 
-    u = zeros(options.numPoints, 1);
-    v = zeros(options.numPoints, 1);
+    density = zeros(options.resolution, options.resolution);
     for k = 1:options.numPoints
-        point = hexQuiltStep(point, preset, waves, lattice);
-        uv = lattice \ point;
-        u(k) = uv(1);
-        v(k) = uv(2);
+        [point, uv] = symmetry_quilt_hex_step(point, preset, geometry);
+        column = min(options.resolution, floor(uv(1)*options.resolution) + 1);
+        row = min(options.resolution, floor(uv(2)*options.resolution) + 1);
+        density(row, column) = density(row, column) + 1;
     end
-
-    edges = linspace(0, 1, options.resolution + 1);
-    density = histcounts2(v, u, edges, edges);
     tiledDensity = repmat(density, options.tiles, options.tiles);
-    imageData = toneMap(tiledDensity);
+    imageData = mapDensity(tiledDensity, options);
 
     centers = ((0:size(tiledDensity, 1)-1) + 0.5) / options.resolution;
     [U, V] = meshgrid(centers, centers);
@@ -310,67 +291,38 @@ function result = drawHexQuilt(preset, options)
     finishAxes(fig, ax, options, true);
 
     result = struct('figure', fig, 'axes', ax, 'density', density, ...
-        'parameters', preset, 'initialPoint', point);
-end
-
-function waves = makeHexWaves()
-    rotation = [-0.5, -sqrt(3)/2; sqrt(3)/2, -0.5];
-    reflection = [1, 0; 0, -1];
-    N = [1; -1/sqrt(3)];
-    M = [2; 0];
-    L = [3; 1/sqrt(3)];
-
-    waves.rotation = rotation;
-    waves.reflection = reflection;
-    waves.N = [N, rotation*N, rotation^2*N];
-    waves.M = [M, rotation*M, rotation^2*M];
-    waves.L = [L, rotation*L, rotation^2*L, ...
-        reflection*L, rotation*reflection*L, rotation^2*reflection*L];
-end
-
-function next = hexQuiltStep(point, p, waves, lattice)
-    if isreal(p.m)
-        q = p.m * point;
-    else
-        q = [real(p.m), -imag(p.m); imag(p.m), real(p.m)] * point;
-    end
-
-    nTerm = orbitWaveSum(point, waves.N, waves.N);
-    q = q + p.lambda * nTerm;
-    q = q + p.omega * [-nTerm(2); nTerm(1)];
-    q = q + p.alpha * orbitWaveSum(point, waves.M, waves.M);
-
-    a = [p.beta; p.gamma];
-    R = waves.rotation;
-    F = waves.reflection;
-    amplitudes = [a, R*a, R^2*a, F*a, R*F*a, R^2*F*a];
-    q = q + orbitWaveSum(point, waves.L, amplitudes);
-    next = wrapHexPoint(q, lattice);
-end
-
-function value = orbitWaveSum(point, waveVectors, amplitudes)
-    phases = sin(2*pi*(waveVectors.' * point));
-    value = amplitudes * phases;
-end
-
-function point = wrapHexPoint(point, lattice)
-    uv = lattice \ point;
-    uv = mod(uv, 1);
-    point = lattice * uv;
+        'imageData', imageData, 'parameters', preset, ...
+        'initialPoint', initialPoint, 'finalPoint', point);
 end
 
 function result = drawFractal(preset, options)
     rng(options.seed, 'twister');
     point = [0; 0];
+    groupSize = preset.n * (1 + double(preset.isDihedral));
+    probabilities = preset.groupProbabilities;
+    if ~isempty(options.groupProbabilities)
+        probabilities = options.groupProbabilities(:).';
+    end
+    if isempty(probabilities)
+        probabilities = ones(1, groupSize) / groupSize;
+    end
+    if numel(probabilities) ~= groupSize
+        error('appendixA_plot:ProbabilityCount', ...
+            'Expected %d group probabilities but received %d.', ...
+            groupSize, numel(probabilities));
+    end
+    probabilities = probabilities / sum(probabilities);
 
     for k = 1:options.burnIn
-        point = fractalStep(point, preset);
+        point = fractalStep(point, preset, probabilities);
     end
 
     points = zeros(2, options.numPoints);
+    groupIndices = zeros(options.numPoints, 1, 'uint16');
     for k = 1:options.numPoints
-        point = fractalStep(point, preset);
+        [point, groupIndex] = fractalStep(point, preset, probabilities);
         points(:, k) = point;
+        groupIndices(k) = groupIndex;
     end
 
     radius = max(abs(points), [], 'all');
@@ -381,7 +333,23 @@ function result = drawFractal(preset, options)
     edges = linspace(-radius, radius, options.resolution + 1);
     density = histcounts2(points(2,:), points(1,:), edges, edges);
     centers = (edges(1:end-1) + edges(2:end)) / 2;
-    imageData = toneMap(density);
+    switch options.colorMode
+        case 'density'
+            imageData = toneMap(density);
+            classDensity = [];
+        case 'book-bands'
+            imageData = bookBandMap(density, options.numPoints);
+            classDensity = [];
+        case 'probability-classes'
+            odd = mod(double(groupIndices), 2) == 1;
+            classDensity = cat(3, ...
+                histcounts2(points(2,odd), points(1,odd), edges, edges), ...
+                histcounts2(points(2,~odd), points(1,~odd), edges, edges));
+            first = toneMap(classDensity(:,:,1));
+            second = toneMap(classDensity(:,:,2));
+            imageData = cat(3, first, 0.35*(first + second), second);
+            imageData = min(imageData, 1);
+    end
 
     titleText = sprintf('Figure %s - %s', preset.id, preset.name);
     [fig, ax] = newFigure(options, titleText);
@@ -390,24 +358,33 @@ function result = drawFractal(preset, options)
     finishAxes(fig, ax, options, true);
 
     result = struct('figure', fig, 'axes', ax, 'density', density, ...
-        'parameters', preset, 'initialPoint', [0;0]);
+        'imageData', imageData, 'classDensity', classDensity, ...
+        'groupProbabilities', probabilities, 'parameters', preset, ...
+        'initialPoint', [0;0]);
 end
 
-function next = fractalStep(point, p)
+function [next, selected] = fractalStep(point, p, probabilities)
     next = p.A * point + p.b;
+    selected = weightedIndex(probabilities);
+    index = selected - 1;
     if p.isDihedral
-        index = randi(2 * p.n) - 1;
         if index >= p.n
             next(2) = -next(2);
             index = index - p.n;
         end
-    else
-        index = randi(p.n) - 1;
     end
 
     angle = 2*pi*index/p.n;
     rotation = [cos(angle), -sin(angle); sin(angle), cos(angle)];
     next = rotation * next;
+end
+
+function index = weightedIndex(probabilities)
+    cumulative = cumsum(probabilities);
+    index = find(rand <= cumulative, 1);
+    if isempty(index)
+        index = numel(probabilities);
+    end
 end
 
 function [fig, ax] = newFigure(options, titleText)
@@ -456,6 +433,31 @@ function mapped = toneMap(density)
     clipIndex = max(1, round(0.997 * numel(positive)));
     clipValue = positive(clipIndex);
     mapped = min(mapped, clipValue) / clipValue;
+end
+
+function mapped = mapDensity(density, options)
+    switch options.colorMode
+        case 'density'
+            mapped = toneMap(density);
+        case 'book-bands'
+            mapped = bookBandMap(density, options.numPoints);
+        case 'probability-classes'
+            error('appendixA_plot:ColorModeCategory', ...
+                'probability-classes is available only for symmetric fractals.');
+    end
+end
+
+function mapped = bookBandMap(density, numPoints)
+% Approximate the Figure 1.13 hit-count bands after normalizing the book's
+% 667-million-iterate thresholds into visit probabilities.
+    referenceIterations = 667e6;
+    thresholds = [0 1 10 30 270 600 900 1350 2370 Inf] / referenceIterations;
+    probability = double(density) / numPoints;
+    mapped = zeros(size(probability));
+    for band = 1:numel(thresholds)-1
+        mask = probability >= thresholds(band) & probability < thresholds(band+1);
+        mapped(mask) = (band - 1) / (numel(thresholds) - 2);
+    end
 end
 
 function map = chaosColorMap(count)
@@ -633,7 +635,7 @@ end
 
 function p = fractalPresets()
     p = struct('id', {}, 'name', {}, 'symmetry', {}, 'n', {}, ...
-        'isDihedral', {}, 'A', {}, 'b', {});
+        'isDihedral', {}, 'A', {}, 'b', {}, 'groupProbabilities', {});
     p(end+1) = fractal('7.1', -0.4, 0.75, 0.2, -0.3, 0.0, 0.4, 'Z55', 'Whipper-snipper');
     p(end+1) = fractal('7.2', 0.5, 0.0, 0.0, 0.5, 0.5, 0.0, 'Z3', 'Sierpinski Triangle');
     p(end+1) = fractal('7.4', 0.5, 0.0, 0.0, 0.5, 0.5, 0.0, 'Z5', 'Sierpinski Pentagon');
@@ -649,6 +651,7 @@ function p = fractalPresets()
     p(end+1) = fractal('7.16', -0.25, -0.3, 0.14, -0.26, 0.5, 0.5, 'Z12', 'Fifty Nations');
     p(end+1) = fractal('7.17', 0.4, -0.1, -0.31, 0.45, 0.01, 0.0, 'Z5', 'magnifying fractal');
     p(end+1) = fractal('7.18', 0.45, -0.1, 0.3, -0.4, 0.15, 0.1, 'Z8', 'asymmetric coloring');
+    p(end).groupProbabilities = repmat([1 2], 1, 4);
     p(end+1) = fractal('7.19', -0.15, 0.75, 0.2, -0.3, 0.075, 0.4, 'Z50', 'Cashmere');
 end
 
@@ -656,5 +659,10 @@ function s = fractal(id, a11, a12, a21, a22, b1, b2, symmetry, name)
     n = sscanf(symmetry(2:end), '%d');
     s = struct('id', id, 'name', name, 'symmetry', symmetry, 'n', n, ...
         'isDihedral', upper(symmetry(1)) == 'D', ...
-        'A', [a11, a12; a21, a22], 'b', [b1; b2]);
+        'A', [a11, a12; a21, a22], 'b', [b1; b2], ...
+        'groupProbabilities', []);
+    if norm(s.A, 2) >= 1
+        error('appendixA_plot:NonContractiveFractal', ...
+            'Figure %s does not define a Euclidean contraction.', id);
+    end
 end

@@ -81,10 +81,12 @@ sensitivityApp = icon_sensitive_dependence_designer(false);
 | `appendixA_demo.m` | 一次生成五张代表性图片 | 默认输出到 `appendixA_output/` |
 | `symmetric_icon_designer.m` | 自由调整 standard icon 的图形界面 | 不支持 Table A.2 的非多项式项 |
 | `symmetric_icon_density.m` | standard icon 的无界面计算核心 | 严格使用给定初值，不自动寻找替代初值 |
-| `symmetry_quilt_designer.m` | square/hex quilt 的图形界面 | 六角预设不含复数 `m` 的 `C.8` |
-| `symmetry_quilt_density.m` | square/hex quilt 的无界面计算核心 | `m` 必须为实整数，因此不支持 `C.8` |
+| `symmetry_quilt_designer.m` | square/hex quilt 的图形界面 | 支持 Figure C.8 的复数 `m` |
+| `symmetry_quilt_density.m` | square/hex quilt 的无界面计算核心 | square 使用实整数 `m`；hex 支持六次单位根倍数 |
 | `icon_sensitive_dependence_designer.m` | 两个邻近 icon 轨道的动画与距离图 | 是数值演示，不是混沌的严格证明 |
-| `icon_sensitive_trajectory.m` | 邻近双轨道的无界面计算核心 | 扰动方向的单位是“度” |
+| `icon_sensitive_trajectory.m` | 邻近双轨道和最大 Lyapunov 指数 | 扰动方向的单位是“度” |
+| `icon_wedge_sensitivity.m` | 复现 Figures 5.2–5.5 的扇区着色实验 | 返回多个迭代次数的分类/RGB 图 |
+| `symmetry_equivariance_error.m` | 数值检查 Icon/Square/Hex 的等变误差 | 区分旋转误差和反射误差 |
 | `test_appendixA.m` | 五种绘图路径的低分辨率 smoke test | 只检查输出非空、有限 |
 | `test_all_presets.m` | 巡检 62 组可执行预设 | 跳过缺少初值的 Figure 1.7 |
 | `test_symmetry_quilt.m` | 检查部分 quilt 对称性质并创建 GUI | 需要桌面图形环境 |
@@ -163,6 +165,9 @@ appendixA_plot('fractal', '7.14');
 | `savePath` | 非空时导出图片 | 默认不保存 |
 | `exportDPI` | 导出分辨率 | 240 |
 | `initialPoint` | 自定义初值 | 默认使用预设或内部默认值 |
+| `omegaConvention` | square quilt 的 `omega` 公式 | `equivariant`；也可选 `book` |
+| `groupProbabilities` | fractal 各群元素的选择权重 | 默认等概率；Figure 7.18 自带交替权重 |
+| `colorMode` | 密度到颜色的映射方式 | `density`、`book-bands` 或 fractal 的 `probability-classes` |
 
 未知选项名会直接报错，避免拼写错误被静默忽略。
 
@@ -181,7 +186,9 @@ appendixA_plot('fractal', '7.14');
 - `figure`、`axes`：生成的 MATLAB 图窗和坐标轴；
 - `density`：未做色调映射的像素访问次数；
 - `parameters`：本次预设参数；
-- `initialPoint`：icon 中是实际使用的起点；fractal 中为 `[0;0]`。当前 square/hex 分支在该字段中保存的是最终迭代点，因此不要用它记录 quilt 的起点。
+- `initialPoint`：实际使用的起点；square/hex 另外返回 `finalPoint`；
+- `imageData`：已经完成亮度/颜色类别映射的图像数据；
+- fractal 还返回实际归一化后的 `groupProbabilities` 和可选的 `classDensity`。
 
 批量生成时，`visible=false` 仍会创建隐藏图窗；用完应主动关闭：
 
@@ -210,13 +217,13 @@ symmetric_icon_designer
 symmetry_quilt_designer
 ```
 
-可以在正方形和六角晶格之间切换，修改公式参数、整数 `m`、初始晶格坐标、暂态点数、绘制点数、分辨率、铺砌数量与色图。正方形还可以选择 `shift = [0;0]` 或 `[0.5;0.5]`。
+可以在正方形和六角晶格之间切换，修改公式参数、`m` 的整数系数和单位根、初始晶格坐标、暂态点数、绘制点数、分辨率、铺砌数量与色图。正方形还可以选择 `shift = [0;0]` 或 `[0.5;0.5]`。
 
 | Square 模式 | Hexagonal 模式 |
 |---|---|
 | ![Square quilt designer](preview/symmetry_quilt_designer_square.png) | ![Hexagonal quilt designer](preview/symmetry_quilt_designer_hexagonal.png) |
 
-GUI 包含全部 12 组 square 预设和 6 组实整数 `m` 的 hex 预设。`C.8` 使用复数 `m`，只能通过 `appendixA_plot('hex','C.8')` 运行。
+GUI 包含全部 12 组 square 预设和全部 7 组 hex 预设，包括使用 `m=exp(i*pi/3)` 的 Figure C.8。
 
 ### 3. Icon 初值敏感性演示
 
@@ -230,7 +237,7 @@ icon_sensitive_dependence_designer
 |---|---|
 | ![Sensitive dependence at k=40](preview/icon_sensitive_dependence_k40.png) | ![Sensitive dependence at k=80](preview/icon_sensitive_dependence_k80.png) |
 
-一对轨道的分离和程序给出的有限时增长率，只是初值敏感性的直观数值证据，不是对整个系统混沌性的严格证明，也不是严格的全局 Lyapunov exponent。
+一对轨道的分离仍只是初值敏感性的直观证据。`lyapunovEstimate` 现在使用 Jacobian、逐步切向量重归一化的 Benettin 方法；`pairGrowthEstimate` 保留两轨道早期分离拟合，便于比较。两者都是沿有限轨道得到的数值估计，不是全局证明。
 
 ## 无界面计算核心
 
@@ -269,7 +276,7 @@ set(gca, 'YDir', 'normal')
 axis image off
 ```
 
-这里两种晶格的 `initialPoint` 都是基本单元坐标 `[u;v]`。`m` 必须是实整数；square 的 `shift` 只允许 `[0;0]` 与 `[0.5;0.5]`，hex 固定使用 `[0;0]`。返回值包含原始/归一化密度、坐标中心、最终点、对称标签和访问统计。
+这里两种晶格的 `initialPoint` 都是基本单元坐标 `[u;v]`。Square 的 `m` 必须是实整数，`shift` 只允许 `[0;0]` 与 `[0.5;0.5]`；hex 的 `m` 可以是整数乘以六次单位根，且固定使用 `[0;0]`。返回值包含原始/归一化密度、坐标中心、最终点、对称标签和访问统计。
 
 程序只计算一个基本单元的访问次数；`tiles` 使用 `repmat` 精确复制这个单元，并不是为每一块重新运行轨道。因此最终图像的边长约为 `tiles*resolution`，像素总量按 `tiles^2` 增长。
 
@@ -292,7 +299,29 @@ semilogy(r.iterations, r.distance)
 z2 = z1 + initialSeparation*exp(i*pi*directionDegrees/180)
 ```
 
-构造。结果包含两条轨道、逐步距离、相对初始距离的放大倍数、有限时拟合增长率和估计翻倍时间。
+构造。结果包含两条轨道、逐步距离、相对初始距离的放大倍数、Benettin 最大 Lyapunov 估计、两轨道早期拟合增长率和估计翻倍时间。
+
+### 书中扇区敏感性实验
+
+```matlab
+p = struct('lambda', 2.5, 'alpha', -2.5, 'beta', 0, ...
+           'gamma', 0.9, 'omega', 0, 'n', 3);
+r = icon_wedge_sensitivity(p, ...
+    struct('iterations', [1 2 8 60 120], 'resolution', 500));
+imshow(r.rgbImages{4})
+```
+
+每个初始像素按第 `k` 次迭代落入的 `2*n` 个扇区之一着色，对应书中 Figures 5.2–5.5 的思路。
+
+### 映射等变性诊断
+
+```matlab
+d = symmetry_equivariance_error('icon', p);
+fprintf('rotation %.3e, reflection %.3e\n', ...
+    d.rotationError, d.reflectionError)
+```
+
+该函数也支持 `square` 与 `hexagonal`，用于区分“参数标签”和实际数值等变误差。
 
 ## 一次生成五张代表性图片
 
@@ -344,7 +373,7 @@ Icon 与 quilt 是确定性迭代；同一实现、初值和参数应给出同�
 | 普通预览 | 350,000–1,200,000 | 500–900 | 接近 GUI 或 preset 默认值 |
 | 最终导出 | 逐步增加 | 逐步增加 | 每次观察细节收益与内存占用 |
 
-不要一开始就把点数设为千万级或把 quilt 同时设为高 `resolution`、高 `tiles`。Icon 核心和 preset 渲染器在计算期间会分配并保存全部复数轨道点；20,000,000 个双精度复数单独就约占 320 MB，还没有计算直方图和绘图对象。Quilt 的多个大矩阵还会随 `(tiles*resolution)^2` 增长。
+不要一开始就把点数设为千万级或把 quilt 同时设为高 `resolution`、高 `tiles`。Icon 和 fractal 仍会保存轨道点；20,000,000 个双精度复数单独就约占 320 MB。Square/hex quilt 已改成流式累计基本单元直方图，不再保存全部 `u/v` 轨道，但铺砌图像仍会随 `(tiles*resolution)^2` 增长。
 
 如果只需要最终 PNG，可使用 `visible=false`，生成后关闭 `r.figure`，并在不再需要数值结果时清除大结构体。
 
@@ -364,13 +393,13 @@ Appendix A 的显示公式没有写出 `omega`，而 Appendix C 印刷的正方�
 omega*(-sin(2*pi*y), sin(2*pi*x))
 ```
 
-作为明确的实现约定：它保留四重旋转并破坏反射。
+作为默认 `omegaConvention='equivariant'`：它保留四重旋转并破坏反射。若需要严格比较书中印刷式，可设置 `omegaConvention='book'`；数值诊断会显示该形式在标准四分之一转动作用下不满足同一等变条件。
 
 ### 3. Hex quilt 的 `omega` 项与 `C.8`
 
 Appendix C 对六角 quilt 的非零 `omega` 项只说明作“类似修改”，没有给出完整展开式。本实现采用与旋转对称相容的 90 度振幅旋转；`omega=0` 的六角 quilt 不受此约定影响。
 
-`C.8` 的 `m` 是复数，只在 `appendixA_plot` 的内部 hex 路径中实现。GUI 和 `symmetry_quilt_density` 的 `m` 是实整数，因此不能运行 `C.8`。
+`C.8` 的 `m=exp(i*pi/3)` 现在同时由 `appendixA_plot`、`symmetry_quilt_density` 和 Quilt Designer 支持。复数 `m` 保留六重旋转但打破反射，因此标记为 `Z6`。
 
 ### 4. Figure 1.7（Wild Chaos）
 
@@ -406,6 +435,8 @@ test_all_presets
 ```matlab
 test_symmetry_quilt
 test_icon_sensitive_dependence
+test_symmetry_diagnostics
+test_icon_wedge_sensitivity
 ```
 
 这些测试不是视觉回归测试；通过测试不表示图片与书逐像素相同，也不构成对混沌或完整对称性的数学证明。

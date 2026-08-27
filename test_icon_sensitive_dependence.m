@@ -12,6 +12,8 @@ function test_icon_sensitive_dependence
     assert(result.distance(41) > 1e-4);
     assert(result.distance(81) > 0.1);
     assert(result.lyapunovEstimate > 0);
+    assert(result.pairGrowthEstimate > 0);
+    assert(numel(result.lyapunovHistory) == 80);
 
     app = icon_sensitive_dependence_designer(false);
     drawnow;
