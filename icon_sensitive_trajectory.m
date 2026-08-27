@@ -39,8 +39,8 @@ function result = icon_sensitive_trajectory(parameters, z1, initialSeparation, .
     orbit2(1) = z2;
 
     for k = 1:numIterations
-        z1 = iconStep(z1, parameters);
-        z2 = iconStep(z2, parameters);
+        z1 = symmetric_icon_step(z1, parameters);
+        z2 = symmetric_icon_step(z2, parameters);
         assertBounded(z1, escapeRadius, k, 'z1');
         assertBounded(z2, escapeRadius, k, 'z2');
         orbit1(k + 1) = z1;
@@ -51,7 +51,9 @@ function result = icon_sensitive_trajectory(parameters, z1, initialSeparation, .
     actualInitialSeparation = distance(1);
     separationFactor = distance / actualInitialSeparation;
     logGrowth = log(max(distance, realmin) / actualInitialSeparation);
-    [lyapunovEstimate, fitRange] = estimateInitialGrowth(distance);
+    [pairGrowthEstimate, fitRange] = estimateInitialGrowth(distance);
+    [lyapunovEstimate, lyapunovHistory] = estimateMaxLyapunov( ...
+        parameters, orbit1(1), numIterations, escapeRadius);
 
     result = struct();
     result.parameters = parameters;
@@ -66,18 +68,14 @@ function result = icon_sensitive_trajectory(parameters, z1, initialSeparation, .
     result.actualInitialSeparation = actualInitialSeparation;
     result.directionDegrees = directionDegrees;
     result.lyapunovEstimate = lyapunovEstimate;
+    result.lyapunovHistory = lyapunovHistory;
+    result.pairGrowthEstimate = pairGrowthEstimate;
     result.lyapunovFitRange = fitRange;
     if isfinite(lyapunovEstimate) && lyapunovEstimate > 0
         result.doublingTime = log(2) / lyapunovEstimate;
     else
         result.doublingTime = NaN;
     end
-end
-
-function next = iconStep(z, p)
-    coefficient = p.lambda + p.alpha*abs(z)^2 ...
-        + p.beta*real(z^p.n) + 1i*p.omega;
-    next = coefficient*z + p.gamma*conj(z)^(p.n - 1);
 end
 
 function [estimate, fitRange] = estimateInitialGrowth(distance)
@@ -98,6 +96,41 @@ function [estimate, fitRange] = estimateInitialGrowth(distance)
     coefficients = polyfit(x, log(distance(candidate)), 1);
     estimate = coefficients(1);
     fitRange = [x(1), x(end)];
+end
+
+function [estimate, history] = estimateMaxLyapunov(p, z, numIterations, escapeRadius)
+% Benettin-style tangent iteration with per-step renormalization. The
+% Jacobian is evaluated by centered finite differences in Cartesian space.
+    tangent = [1; 0];
+    accumulated = 0;
+    history = NaN(numIterations, 1);
+
+    for k = 1:numIterations
+        scale = max(1, abs(z));
+        h = eps^(1/3) * scale;
+        fxPlus = symmetric_icon_step(z + h, p);
+        fxMinus = symmetric_icon_step(z - h, p);
+        fyPlus = symmetric_icon_step(z + 1i*h, p);
+        fyMinus = symmetric_icon_step(z - 1i*h, p);
+        derivativeX = (fxPlus - fxMinus) / (2*h);
+        derivativeY = (fyPlus - fyMinus) / (2*h);
+        jacobian = [real(derivativeX), real(derivativeY); ...
+                    imag(derivativeX), imag(derivativeY)];
+
+        tangent = jacobian * tangent;
+        stretch = norm(tangent);
+        if ~(isfinite(stretch) && stretch > 0)
+            estimate = NaN;
+            return
+        end
+        accumulated = accumulated + log(stretch);
+        history(k) = accumulated / k;
+        tangent = tangent / stretch;
+
+        z = symmetric_icon_step(z, p);
+        assertBounded(z, escapeRadius, k, 'Lyapunov orbit');
+    end
+    estimate = history(end);
 end
 
 function parameters = validateParameters(parameters)

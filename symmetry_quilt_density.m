@@ -32,7 +32,11 @@ function result = symmetry_quilt_density(latticeType, parameters, userOptions)
             symmetry = chooseSymmetry(parameters.omega, 'D4', 'Z4');
         case 'hexagonal'
             [density, finalPoint] = hexagonalDensity(parameters, options);
-            symmetry = chooseSymmetry(parameters.omega, 'D6', 'Z6');
+            if parameters.omega == 0 && isreal(parameters.m)
+                symmetry = 'D6';
+            else
+                symmetry = 'Z6';
+            end
     end
 
     tiledDensity = repmat(density, options.tiles, options.tiles);
@@ -57,95 +61,33 @@ function [density, point] = squareDensity(p, options)
     point = mod(options.initialPoint(:), 1);
 
     for k = 1:options.burnIn
-        point = squareStep(point, p);
+        point = symmetry_quilt_square_step(point, p, options.omegaConvention);
     end
 
-    u = zeros(options.numPoints, 1);
-    v = zeros(options.numPoints, 1);
+    density = zeros(options.resolution, options.resolution);
     for k = 1:options.numPoints
-        point = squareStep(point, p);
-        u(k) = point(1);
-        v(k) = point(2);
+        point = symmetry_quilt_square_step(point, p, options.omegaConvention);
+        column = min(options.resolution, floor(point(1)*options.resolution) + 1);
+        row = min(options.resolution, floor(point(2)*options.resolution) + 1);
+        density(row, column) = density(row, column) + 1;
     end
-
-    edges = linspace(0, 1, options.resolution + 1);
-    density = histcounts2(v, u, edges, edges);
-end
-
-function next = squareStep(point, p)
-    x = point(1);
-    y = point(2);
-    sx = sin(2*pi*x);
-    sy = sin(2*pi*y);
-
-    next = p.m * point + p.shift;
-    next = next + p.lambda * [sx; sy];
-    next = next + p.omega * [-sy; sx];
-    next = next + p.alpha * [sx*cos(2*pi*y); sy*cos(2*pi*x)];
-    next = next + p.beta * [sin(4*pi*x); sin(4*pi*y)];
-    next = next + p.gamma * [sin(6*pi*x)*cos(4*pi*y); ...
-                             sin(6*pi*y)*cos(4*pi*x)];
-    next = mod(next, 1);
 end
 
 function [density, point] = hexagonalDensity(p, options)
-    lattice = [1, 0.5; 0, sqrt(3)/2];
-    latticeInverse = inv(lattice);
-    point = lattice * mod(options.initialPoint(:), 1);
-    waves = makeHexWaves();
+    geometry = symmetry_quilt_hex_geometry();
+    point = geometry.lattice * mod(options.initialPoint(:), 1);
 
     for k = 1:options.burnIn
-        [point, ~] = hexagonalStep(point, p, waves, lattice, latticeInverse);
+        [point, ~] = symmetry_quilt_hex_step(point, p, geometry);
     end
 
-    u = zeros(options.numPoints, 1);
-    v = zeros(options.numPoints, 1);
+    density = zeros(options.resolution, options.resolution);
     for k = 1:options.numPoints
-        [point, uv] = hexagonalStep(point, p, waves, lattice, latticeInverse);
-        u(k) = uv(1);
-        v(k) = uv(2);
+        [point, uv] = symmetry_quilt_hex_step(point, p, geometry);
+        column = min(options.resolution, floor(uv(1)*options.resolution) + 1);
+        row = min(options.resolution, floor(uv(2)*options.resolution) + 1);
+        density(row, column) = density(row, column) + 1;
     end
-
-    edges = linspace(0, 1, options.resolution + 1);
-    density = histcounts2(v, u, edges, edges);
-end
-
-function [next, uv] = hexagonalStep(point, p, waves, lattice, latticeInverse)
-    next = p.m * point;
-
-    firstMode = orbitWaveSum(point, waves.N, waves.N);
-    next = next + p.lambda * firstMode;
-    next = next + p.omega * [-firstMode(2); firstMode(1)];
-    next = next + p.alpha * orbitWaveSum(point, waves.M, waves.M);
-
-    amplitude = [p.beta; p.gamma];
-    R = waves.rotation;
-    F = waves.reflection;
-    amplitudes = [amplitude, R*amplitude, R^2*amplitude, ...
-                  F*amplitude, R*F*amplitude, R^2*F*amplitude];
-    next = next + orbitWaveSum(point, waves.L, amplitudes);
-
-    uv = mod(latticeInverse * next, 1);
-    next = lattice * uv;
-end
-
-function waves = makeHexWaves()
-    R = [-0.5, -sqrt(3)/2; sqrt(3)/2, -0.5];
-    F = [1, 0; 0, -1];
-    N = [1; -1/sqrt(3)];
-    M = [2; 0];
-    L = [3; 1/sqrt(3)];
-
-    waves.rotation = R;
-    waves.reflection = F;
-    waves.N = [N, R*N, R^2*N];
-    waves.M = [M, R*M, R^2*M];
-    waves.L = [L, R*L, R^2*L, F*L, R*F*L, R^2*F*L];
-end
-
-function value = orbitWaveSum(point, waveVectors, amplitudes)
-    phases = sin(2*pi*(waveVectors.' * point));
-    value = amplitudes * phases;
 end
 
 function latticeType = normalizeLatticeType(latticeType)
@@ -179,11 +121,10 @@ function parameters = validateParameters(latticeType, parameters)
         parameters.(name) = double(parameters.(name));
     end
 
-    validateattributes(parameters.m, {'numeric'}, ...
-        {'real','scalar','finite','integer'}, mfilename, 'm');
-    parameters.m = double(parameters.m);
-
     if strcmp(latticeType, 'square')
+        validateattributes(parameters.m, {'numeric'}, ...
+            {'real','scalar','finite','integer'}, mfilename, 'm');
+        parameters.m = double(parameters.m);
         if ~isfield(parameters, 'shift')
             parameters.shift = [0;0];
         end
@@ -197,6 +138,14 @@ function parameters = validateParameters(latticeType, parameters)
                 'Square-quilt shift must be [0;0] or [0.5;0.5].');
         end
     else
+        validateattributes(parameters.m, {'numeric'}, ...
+            {'scalar','finite'}, mfilename, 'm');
+        parameters.m = double(parameters.m);
+        if ~isAllowedHexMultiplier(parameters.m)
+            error('symmetry_quilt_density:InvalidHexMultiplier', ...
+                ['Hexagonal m must be an integer multiple of a sixth root ' ...
+                 'of unity.']);
+        end
         parameters.shift = [0;0];
     end
 end
@@ -208,6 +157,7 @@ function options = defaultOptions()
     options.burnIn = 5000;
     options.resolution = 500;
     options.tiles = 3;
+    options.omegaConvention = 'equivariant';
 end
 
 function options = mergeOptions(defaults, supplied)
@@ -234,6 +184,25 @@ function options = mergeOptions(defaults, supplied)
         {'real','scalar','integer','>=',64,'<=',2500});
     validateattributes(options.tiles, {'numeric'}, ...
         {'real','scalar','integer','>=',1,'<=',8});
+    convention = lower(char(string(options.omegaConvention)));
+    if ~ismember(convention, {'equivariant','strict','book','printed'})
+        error('symmetry_quilt_density:InvalidOmegaConvention', ...
+            'omegaConvention must be ''equivariant'' or ''book''.');
+    end
+    options.omegaConvention = convention;
+end
+
+function allowed = isAllowedHexMultiplier(value)
+    tolerance = 1e-10 * max(1, abs(value));
+    allowed = false;
+    for exponent = 0:5
+        coefficient = value / exp(1i*pi*exponent/3);
+        if abs(imag(coefficient)) <= tolerance && ...
+                abs(real(coefficient) - round(real(coefficient))) <= tolerance
+            allowed = true;
+            return
+        end
+    end
 end
 
 function symmetry = chooseSymmetry(omega, dihedralName, cyclicName)

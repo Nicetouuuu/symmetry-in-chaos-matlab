@@ -40,9 +40,15 @@ function app = symmetry_quilt_designer(autoGenerate)
     gammaField = addNumericField('gamma', -0.33);
     omegaField = addNumericField('omega（手性）', 0);
 
-    uilabel(controlGrid, 'Text', 'm（整数）');
-    mSpinner = uispinner(controlGrid, 'Limits', [-20 20], ...
+    uilabel(controlGrid, 'Text', 'm（整数 × 单位根）');
+    mEditorGrid = uigridlayout(controlGrid, [1 2]);
+    mEditorGrid.ColumnWidth = {'1x', 105};
+    mEditorGrid.Padding = [0 0 0 0];
+    mEditorGrid.ColumnSpacing = 5;
+    mSpinner = uispinner(mEditorGrid, 'Limits', [-20 20], ...
         'Step', 1, 'Value', 2, 'RoundFractionalValues', 'on');
+    mRootDropDown = uidropdown(mEditorGrid, ...
+        'Items', {'1', 'exp(i*pi/3)', 'exp(2i*pi/3)'}, 'Value', '1');
 
     uilabel(controlGrid, 'Text', '平移 v');
     shiftDropDown = uidropdown(controlGrid, ...
@@ -120,6 +126,7 @@ function app = symmetry_quilt_designer(autoGenerate)
     gammaField.ValueChangedFcn = @parameterChanged;
     omegaField.ValueChangedFcn = @parameterChanged;
     mSpinner.ValueChangedFcn = @parameterChanged;
+    mRootDropDown.ValueChangedFcn = @parameterChanged;
     shiftDropDown.ValueChangedFcn = @parameterChanged;
     initialUField.ValueChangedFcn = @parameterChanged;
     initialVField.ValueChangedFcn = @parameterChanged;
@@ -136,7 +143,7 @@ function app = symmetry_quilt_designer(autoGenerate)
     app.SaveButton = saveButton;
     app.ParameterFields = struct('lambda', lambdaField, 'alpha', alphaField, ...
         'beta', betaField, 'gamma', gammaField, 'omega', omegaField, ...
-        'm', mSpinner, 'shift', shiftDropDown, 'initialU', initialUField, ...
+        'm', mSpinner, 'mRoot', mRootDropDown, 'shift', shiftDropDown, 'initialU', initialUField, ...
         'initialV', initialVField);
 
     configureLattice([], []);
@@ -155,11 +162,14 @@ function app = symmetry_quilt_designer(autoGenerate)
         if strcmp(latticeDropDown.Value, '正方形晶格')
             currentPresets = squarePresets();
             shiftDropDown.Enable = 'on';
+            mRootDropDown.Value = '1';
+            mRootDropDown.Enable = 'off';
             formulaLabel.Text = ['正方形：X(k+1)=f(X(k)) mod 1；' ...
                 'omega 使用旋转后的基频项，0 为 D4，非零为 Z4。'];
         else
             currentPresets = hexagonalPresets();
             shiftDropDown.Enable = 'off';
+            mRootDropDown.Enable = 'on';
             formulaLabel.Text = ['六角形：先在平面计算群轨道 Fourier 项，' ...
                 '再回卷到六角基本单元；0 为 D6，非零为 Z6。'];
         end
@@ -183,7 +193,9 @@ function app = symmetry_quilt_designer(autoGenerate)
         betaField.Value = p.beta;
         gammaField.Value = p.gamma;
         omegaField.Value = p.omega;
-        mSpinner.Value = p.m;
+        [mCoefficient, mRootName] = decomposeHexMultiplier(p.m);
+        mSpinner.Value = mCoefficient;
+        mRootDropDown.Value = mRootName;
         if isequal(p.shift, [0.5;0.5])
             shiftDropDown.Value = '(0.5,0.5)';
         else
@@ -209,7 +221,7 @@ function app = symmetry_quilt_designer(autoGenerate)
                 description = 'Z4（四重旋转，无反射）';
             end
         else
-            if omegaField.Value == 0
+            if omegaField.Value == 0 && isreal(readMValue())
                 description = 'D6（六重旋转 + 反射）';
             else
                 description = 'Z6（六重旋转，无反射）';
@@ -266,7 +278,7 @@ function app = symmetry_quilt_designer(autoGenerate)
         parameters.beta = betaField.Value;
         parameters.gamma = gammaField.Value;
         parameters.omega = omegaField.Value;
-        parameters.m = round(mSpinner.Value);
+        parameters.m = readMValue();
         if strcmp(shiftDropDown.Value, '(0.5,0.5)')
             parameters.shift = [0.5;0.5];
         else
@@ -279,6 +291,19 @@ function app = symmetry_quilt_designer(autoGenerate)
         options.burnIn = round(burnInField.Value);
         options.resolution = round(resolutionField.Value);
         options.tiles = round(tilesSpinner.Value);
+    end
+
+    function value = readMValue()
+        coefficient = round(mSpinner.Value);
+        switch mRootDropDown.Value
+            case '1'
+                root = 1;
+            case 'exp(i*pi/3)'
+                root = exp(1i*pi/3);
+            case 'exp(2i*pi/3)'
+                root = exp(2i*pi/3);
+        end
+        value = coefficient * root;
     end
 
     function renderResult(result)
@@ -372,7 +397,24 @@ function presets = hexagonalPresets()
     presets(end+1) = makePreset('Figure 2.13 - Crown of Thorns', 0.2, 0.04, 0.1, 0.1, 0, [0;0], 1);
     presets(end+1) = makePreset('Figure 3.32 - Hexagonal Design', -0.105, -0.15, 0.06, -0.03, 0, [0;0], 0);
     presets(end+1) = makePreset('Figure 6.5 - Fractured Symmetry', 0.02, -0.1, 0.14, 0.052, 0.04, [0;0], 0);
+    presets(end+1) = makePreset('Figure C.8 - Hex Nuts', 0.02, -0.1, 0.14, 0.052, 0, [0;0], exp(1i*pi/3));
     presets(end+1) = makePreset('Figure C.9 - Marching Troupe', 0.1, -0.076, -0.06, 0.1, 0.101, [0;0], 0);
+end
+
+function [coefficient, rootName] = decomposeHexMultiplier(value)
+    roots = [1, exp(1i*pi/3), exp(2i*pi/3)];
+    names = {'1', 'exp(i*pi/3)', 'exp(2i*pi/3)'};
+    for k = 1:numel(roots)
+        candidate = value / roots(k);
+        if abs(imag(candidate)) < 1e-10 && ...
+                abs(real(candidate) - round(real(candidate))) < 1e-10
+            coefficient = round(real(candidate));
+            rootName = names{k};
+            return
+        end
+    end
+    error('symmetry_quilt_designer:InvalidHexMultiplier', ...
+        'm is not an integer multiple of a supported sixth root of unity.');
 end
 
 function p = makePreset(label, lambda, alpha, beta, gamma, omega, shift, m)

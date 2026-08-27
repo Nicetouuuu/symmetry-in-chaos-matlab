@@ -247,7 +247,7 @@ function app = icon_sensitive_dependence_designer(autoGenerate)
         z = 0.01 + 0.02i;
         try
             for k = 1:round(burnInField.Value)
-                z = iconStep(z, p);
+                z = symmetric_icon_step(z, p);
                 if ~(isfinite(real(z)) && isfinite(imag(z)) && abs(z) <= 1e6)
                     error('轨道在第 %d 次预热迭代时发散。', k);
                 end
@@ -522,12 +522,6 @@ end
 function state = emptyState()
     state = struct('background', [], 'trajectory', [], 'handles', [], ...
         'viewLimit', 1, 'pixelWidth', 1, 'stopRequested', false);
-end
-
-function next = iconStep(z, p)
-    coefficient = p.lambda + p.alpha*abs(z)^2 ...
-        + p.beta*real(z^p.n) + 1i*p.omega;
-    next = coefficient*z + p.gamma*conj(z)^(p.n - 1);
 end
 
 function presets = iconPresets()
